@@ -262,13 +262,23 @@ function FieldListHUD:update(dt)
     self:stepStoneJob()
     self:stepLooseJob()
     -- Liste einmal pro Sekunde neu aufbauen
-    self.timer = self.timer - dt
-    if self.timer <= 0 then
-        -- Im Leerlauf (kein HUD, Menü zu) reicht ein größerer Takt; Server ohne Oberfläche bleibt bei 1 s
-        local idle = g_dedicatedServer == nil and not self.settings.hud and not (g_gui ~= nil and g_gui:getIsGuiVisible())
-        self.timer = idle and 3000 or 1000
-        self:refreshFields()
-        self:mpTick()
+    -- Aufbau in Häppchen über mehrere Frames (je Frame nur wenige Felder), damit es keinen Ruckler im Sekundentakt gibt
+    if self.refreshJob ~= nil then
+        self:stepRefresh(FieldListHUD.REFRESH_FIELDS_PER_FRAME)
+        if self.refreshJob == nil then self:mpTick() end
+    else
+        self.timer = self.timer - dt
+        if self.timer <= 0 then
+            -- Im Leerlauf (kein HUD, Menü zu) reicht ein größerer Takt; Server ohne Oberfläche bleibt bei 1 s
+            local idle = g_dedicatedServer == nil and not self.settings.hud and not (g_gui ~= nil and g_gui:getIsGuiVisible())
+            self.timer = idle and 3000 or 1000
+            self:beginRefresh()
+            if g_dedicatedServer ~= nil then
+                -- Server ohne Oberfläche: gleich fertig aufbauen
+                while self.refreshJob ~= nil do self:stepRefresh(1000) end
+                self:mpTick()
+            end
+        end
     end
     self:mpRequest(dt)
 
@@ -464,6 +474,20 @@ function FieldListHUD:getStatusText(entry)
         return T("status_mustplow")
     end
     return self:getGroundText(entry) or T("status_unknown")
+end
+
+-- Abgeerntetes Stoppelfeld ohne Pflugpflicht: Grubbern steht an (nur Seite "Arbeiten")
+function FieldListHUD:needsCultivating(entry)
+    if entry.unused or self:needsPlowing(entry) then return false end
+    if FieldListHUD.CUT_CROPS[entry.fruitName or ""] or entry.harvestReady then return false end
+    if entry.fruitTitle ~= nil then
+        local gs = entry.growthState
+        if gs == nil or (gs >= 1 and (entry.maxGrowth == nil or gs <= entry.maxGrowth)) then return false end
+        if FieldListHUD.isCatchCrop(string.upper(entry.fruitName or "")) then return false end
+        return true
+    end
+    local gt = entry.groundType
+    return gt ~= nil and FieldGroundType ~= nil and (gt == FieldGroundType.HARVESTED or gt == FieldGroundType.HARVESTED_NO_STUBBLE)
 end
 
 -- Frucht ist gesät, aber der Walzen-Wert steht noch auf "nicht gewalzt" (Annahme: rollerLevel > 0)
@@ -945,57 +969,85 @@ function FieldListHUD:getSeederText(fruitName, short)
 end
 
 -- Baut die Liste der Felder auf, die zum eigenen Hof gehören
+FieldListHUD.REFRESH_FIELDS_PER_FRAME = 6
+
+-- Sofortiger, vollständiger Aufbau (Menü öffnen, Tabwechsel usw.)
 function FieldListHUD:refreshFields()
+    self:beginRefresh()
+    while self.refreshJob ~= nil do
+        self:stepRefresh(100000)
+    end
+end
+
+function FieldListHUD:beginRefresh()
     self.lastMenuRefresh = g_time or 0 -- das Menü muss nicht gleich nochmal aufbauen
-    local list = {}
-    if g_currentMission ~= nil and g_fieldManager ~= nil then
-        local farmId = g_currentMission:getFarmId()
-        local authority = self:isAuthority()
-        -- Erste Messung (und Tab-Öffnung) schnell, danach nur wenige Felder pro Durchlauf
-        self.stoneBudget = self.stoneBoost and 100 or (self.stoneInitDone and 4 or 20)
-        self.stoneBoost = false
-        -- Schwad-/Ballenmessung: pro Durchlauf nur das Feld mit der ältesten Messung (gewähltes Feld bevorzugt)
-        do
-            local nowL = g_time or 0
-            self.looseCache = self.looseCache or {}
-            local bestId, bestAge = nil, 0
-            for _, f in pairs(g_fieldManager:getFields()) do
-                local fid = self:getFieldNumber(f)
-                local fl = f.farmland
-                local ow = fl ~= nil and g_farmlandManager:getFarmlandOwner(fl.id) or nil
-                if ow ~= nil and ow == farmId and ow ~= (FarmlandManager.NO_OWNER_FARM_ID or 0) then
+    if g_currentMission == nil or g_fieldManager == nil then
+        self.fields = {}
+        self.refreshJob = nil
+        return
+    end
+    local farmId = g_currentMission:getFarmId()
+    local authority = self:isAuthority()
+    -- Erste Messung (und Tab-Öffnung) schnell, danach nur wenige Felder pro Durchlauf
+    self.stoneBudget = self.stoneBoost and 100 or (self.stoneInitDone and 4 or 20)
+    self.stoneBoost = false
+    local fields = {}
+    for _, f in pairs(g_fieldManager:getFields()) do fields[#fields + 1] = f end
+    -- Schwad-/Ballenmessung: pro Durchlauf nur das Feld mit der ältesten Messung (gewähltes Feld bevorzugt)
+    do
+        local nowL = g_time or 0
+        self.looseCache = self.looseCache or {}
+        local bestId, bestAge = nil, 0
+        for _, f in ipairs(fields) do
+            local fid = self:getFieldNumber(f)
+            local fl = f.farmland
+            local ow = fl ~= nil and g_farmlandManager:getFarmlandOwner(fl.id) or nil
+            if ow ~= nil and ow == farmId and ow ~= (FarmlandManager.NO_OWNER_FARM_ID or 0) then
                 local cc = self.looseCache[fid]
                 if self:looseSkippable(f) then cc = { t = nowL } end
                 local age = cc ~= nil and (nowL - (cc.t or 0)) or 1e9
                 if fid == self.selectedId and age >= 10000 then age = age + 1e8 end
                 if age >= 30000 and age > bestAge then bestId, bestAge = fid, age end
                 if fid == self.selectedId and age >= 10000 + 1e8 then bestId, bestAge = fid, age end
-                end
-            end
-            self.looseTarget = bestId
-        end
-        self.stoneDenied = 0
-        for _, field in pairs(g_fieldManager:getFields()) do
-            local farmland = field.farmland
-            local owner = farmland ~= nil and g_farmlandManager:getFarmlandOwner(farmland.id) or nil
-            if owner ~= nil and owner == farmId and owner ~= (FarmlandManager.NO_OWNER_FARM_ID or 0) then
-                local entry = self:buildEntry(field)
-                if authority then
-                    self:trackField(entry)
-                end
-                self.fieldOwner[entry.id] = owner
-                table.insert(list, entry)
-            elseif authority and owner ~= nil and owner ~= (FarmlandManager.NO_OWNER_FARM_ID or 0) then
-                -- Server: auch die Felder der anderen Höfe mitführen (Fruchtfolge, Ernte-Faktor)
-                local entry = self:buildEntry(field, true)
-                self:trackField(entry)
-                self.fieldOwner[entry.id] = owner
             end
         end
-        table.sort(list, function(a, b) return a.id < b.id end)
-        if (self.stoneDenied or 0) == 0 then self.stoneInitDone = true end
+        self.looseTarget = bestId
     end
-    self.fields = list
+    self.stoneDenied = 0
+    self.refreshJob = { fields = fields, idx = 1, list = {}, farmId = farmId, authority = authority }
+end
+
+function FieldListHUD:stepRefresh(maxN)
+    local job = self.refreshJob
+    if job == nil then return end
+    local n = 0
+    while job.idx <= #job.fields and n < maxN do
+        local field = job.fields[job.idx]
+        job.idx = job.idx + 1
+        n = n + 1
+        local farmland = field.farmland
+        local owner = farmland ~= nil and g_farmlandManager:getFarmlandOwner(farmland.id) or nil
+        if owner ~= nil and owner == job.farmId and owner ~= (FarmlandManager.NO_OWNER_FARM_ID or 0) then
+            local entry = self:buildEntry(field)
+            if job.authority then
+                self:trackField(entry)
+            end
+            self.fieldOwner[entry.id] = owner
+            table.insert(job.list, entry)
+        elseif job.authority and owner ~= nil and owner ~= (FarmlandManager.NO_OWNER_FARM_ID or 0) then
+            -- Server: auch die Felder der anderen Höfe mitführen (Fruchtfolge, Ernte-Faktor)
+            local entry = self:buildEntry(field, true)
+            self:trackField(entry)
+            self.fieldOwner[entry.id] = owner
+        end
+    end
+    if job.idx > #job.fields then
+        table.sort(job.list, function(a, b) return a.id < b.id end)
+        if (self.stoneDenied or 0) == 0 then self.stoneInitDone = true end
+        self.fields = job.list
+        self.refreshJob = nil
+        self.lastMenuRefresh = g_time or 0
+    end
 end
 
 ------------------------------------------------------------------------
@@ -1483,7 +1535,7 @@ function FieldListHUD:loadData(dir)
             do local pv = getXMLString(h, key .. "#post"); rec.post = (pv ~= nil and pv ~= "") and pv or nil end
             rec.sowFruit = val("sowFruit")
             rec.sowPeriod = getXMLInt(h, key .. "#sowP")
-            rec.harv = FieldListHUD.parseHarv(val("harv"))
+            rec.harv, rec.harvSrc = FieldListHUD.parseHarv(val("harv"))
             i = i + 1
             count = count + 1
         end
@@ -1624,7 +1676,7 @@ function FieldListHUD:getWorkItems(entry, withPostponed)
     end
     local out = {}
     for _, it in ipairs(all) do
-        if not it.postponed then out[#out + 1] = it end
+        if not it.postponed and not it.pageOnly then out[#out + 1] = it end
     end
     return out
 end
@@ -1661,7 +1713,7 @@ function FieldListHUD:getWorkItemsAll(entry)
     if (entry.looseWindrow or 0) > 0 then
         local ftl = g_fillTypeManager:getFillTypeByName(entry.looseWindrowName)
         local nm = (ftl ~= nil and ftl.title) or entry.looseWindrowName
-        table.insert(items, { prio = 1.5, kind = "windrow", text = T("work_collect_windrow") .. nm .. string.format(" %d l", math.floor(entry.looseWindrow + 0.5)),
+        table.insert(items, { prio = 1.5, kind = "windrow", text = T("work_collect_windrow") .. nm .. string.format(" %d l", math.floor(entry.looseWindrow * FieldListHUD.pickupFactor(entry.looseWindrowName) + 0.5)),
                               short = T("work_collect_windrow_short") })
     end
     if (entry.looseBales or 0) > 0 then
@@ -1687,6 +1739,10 @@ function FieldListHUD:getWorkItemsAll(entry)
     local ccCovered = growing and FieldListHUD.isCatchCrop(entry.fruitName) and (entry.spray or 0) >= 1
     if entry.spray ~= nil and entry.spray < sprayMax and not sprayBlocked and not emptySecond and not ccCovered and not self:sprayBlockedAgain(entry) then
         table.insert(items, { prio = 5, kind = "spray", cell = string.format("%d/%d", entry.spray or 0, sprayMax), text = T("work_spray"), short = T("work_spray_short") })
+    end
+    -- Abgeerntetes Stoppelfeld ohne Pflugpflicht: Grubbern (nach dem ersten Düngen)
+    if self:needsCultivating(entry) then
+        table.insert(items, { prio = 5.2, kind = "cultivate", text = T("status_mustcultivate"), short = T("work_cultivate_short") })
     end
     if entry.weed ~= nil and entry.weed > 0 then
         local ws = FieldListHUD.weedSize(entry.weed)
@@ -3973,6 +4029,7 @@ FieldListHUD.WORK_COLS = {
     { kind = "stones",  key = "wk_col_stones",  f = 0.085 },
     { kind = "lime",    key = "wk_col_lime",    f = 0.085 },
     { kind = "spray",   key = "wk_col_spray",   f = 0.085 },
+    { kind = "cultivate", key = "wk_col_cultivate", f = 0.095 },
     { kind = "weeds",   key = "wk_col_weeds",   f = 0.085 },
     { kind = "cc",      key = "wk_col_cc",      green = true, f = 0.115 },
     { kind = "sow",     key = "wk_col_sow",     green = true, f = 0.115 },
@@ -5349,7 +5406,11 @@ function FieldListHUD:collectFruitTotals()
     local function windrowLiters(fruitIndex, areaHa, pct)
         local ft = fruitIndex ~= nil and g_fruitTypeManager:getFruitTypeByIndex(fruitIndex) or nil
         if ft == nil then return 0 end
-        return (ft.windrowLiterPerSqm or 0) * (areaHa or 0) * 10000 * (1 + (pct or 0) / 100)
+        -- Schwad im Feld -> Menge nach dem Aufnehmen (z. B. Flachs 6 zu 1)
+        local fac = 1
+        local okf, wif = pcall(function() return g_fruitTypeManager:getWindrowFillTypeIndexByFruitTypeIndex(fruitIndex) end)
+        if okf and wif ~= nil then fac = FieldListHUD.pickupFactor(g_fillTypeManager:getFillTypeNameByIndex(wif)) end
+        return (ft.windrowLiterPerSqm or 0) * (areaHa or 0) * 10000 * (1 + (pct or 0) / 100) * fac
     end
     -- Flächengewichteter Ertragsprozent je Zeile (für die benötigte Fläche)
     -- ctx: aktuelles Feld und Frucht, damit jede Menge dem Feld zugeordnet werden kann (für das Detailfenster)
@@ -7257,6 +7318,7 @@ function FieldListHUD:buildHarvestData(tab)
                 merged[pre .. plain] = (merged[pre .. plain] or 0) + l
             end
             for name, l in pairs(merged) do
+                if string.sub(name, 1, 3) == "WR_" then l = l * FieldListHUD.pickupFactor(name) end
                 if string.sub(name, 1, 1) ~= "~" and l > 0 then
                     local f = byFruit[name]
                     if f == nil then
@@ -7288,7 +7350,12 @@ function FieldListHUD:buildHarvestData(tab)
                             if string.sub(k2, 1, 1) == "~" and string.sub(k2, 2, 4) ~= "WR_" and v2 > haM then haM = v2 end
                         end
                     end
-                    f.fields[#f.fields + 1] = { id = id, area = e.area or 0, liters = l, ha = haM / 10000, active = act }
+                    local srcF = rec.harvSrc ~= nil and rec.harvSrc[year] ~= nil and rec.harvSrc[year][name] or nil
+                    -- ältere Daten ohne gespeicherte Frucht: im laufenden Jahr gilt die aktuelle Frucht des Feldes
+                    if srcF == nil and tab == 1 and rec.cur ~= nil and string.sub(name, 1, 3) ~= "WR_" and FieldListHUD.sameFruit(rec.cur, (string.match(name, "^(.-)@") or name)) then
+                        srcF = string.upper(rec.cur)
+                    end
+                    f.fields[#f.fields + 1] = { id = id, area = e.area or 0, liters = l, ha = haM / 10000, active = act, src = srcF }
                 end
             end
         end
@@ -7307,7 +7374,7 @@ function FieldListHUD:buildHarvestData(tab)
                 for _, ff in ipairs(f.fields) do
                     local found
                     for _, mf in ipairs(m.fields) do
-                        if mf.id == ff.id then found = mf break end
+                        if mf.id == ff.id and mf.src == ff.src then found = mf break end
                     end
                     if found ~= nil then
                         found.liters = found.liters + ff.liters
@@ -7324,6 +7391,17 @@ function FieldListHUD:buildHarvestData(tab)
     table.sort(list, function(a, b) return a.total > b.total end)
     for _, f in ipairs(list) do
         table.sort(f.fields, function(a, b) return a.liters > b.liters end)
+        -- Zeile fasst mehrere Fruchtarten zusammen (z. B. Weizen und Sommerweizen): Frucht hinter dem Feld anzeigen
+        local seen, n = {}, 0
+        for _, fd in ipairs(f.fields) do
+            if fd.src ~= nil and not seen[fd.src] then seen[fd.src] = true; n = n + 1 end
+        end
+        if n > 1 then
+            for _, fd in ipairs(f.fields) do
+                local info = fd.src ~= nil and self:getEntryByFruitName(fd.src) or nil
+                fd.label = info ~= nil and info.fruitTitle or fd.src
+            end
+        end
     end
     return list, year
 end
@@ -7484,7 +7562,7 @@ function FieldListHUD:drawHarvestPage(L)
             if i % 2 == 0 then self:drawRect(rx + 0.002, ry, rw - 0.004, rowH, { 1, 1, 1, 0.04 }) end
             setTextColor(unpack(fd.active and self.colorArea or self.colorTitle))
             local vals = {
-                string.format("%s %d", T("hv_field_s"), fd.id),
+                string.format("%s %d", T("hv_field_s"), fd.id) .. (fd.label ~= nil and ("  ·  " .. fd.label) or ""),
                 string.format("%.2f ha", fd.area),
                 fmtLiters(fd.liters),
                 string.format("%.1f %%", sel.total > 0 and fd.liters / sel.total * 100 or 0),
@@ -8934,6 +9012,22 @@ function FieldListHUD.onTip(vehicle, delta, fillTypeIndex, sx, sz, ex, ez, dropp
     end
 end
 
+-- Umrechnung Schwad im Feld -> Menge im Hänger/Lager beim Aufnehmen (gemessen: Flachs ca. 6 zu 1, Wert 0,163).
+-- Gespeichert wird immer der Rohwert; umgerechnet wird nur bei der Anzeige. Andere Schwad-Waren: 1 (nicht gemessen).
+FieldListHUD.PICKUP_FACTOR_FLAX = 1 / 6
+function FieldListHUD.pickupFactor(fillName)
+    if fillName == nil then return 1 end
+    local un = string.upper(tostring(fillName))
+    if string.sub(un, 1, 3) == "WR_" then un = string.sub(un, 4) end
+    if string.find(un, "FLAX", 1, true) ~= nil then return FieldListHUD.PICKUP_FACTOR_FLAX end
+    local ok, title = pcall(function()
+        local ft = g_fillTypeManager:getFillTypeByName(un)
+        return ft ~= nil and ft.title or nil
+    end)
+    if ok and title ~= nil and string.find(string.lower(title), "flachs", 1, true) ~= nil then return FieldListHUD.PICKUP_FACTOR_FLAX end
+    return 1
+end
+
 -- Schwad-Ware -> Frucht, aus den Fruchttypen der Karte aufgebaut (Name der Frucht in Großbuchstaben)
 function FieldListHUD.getWindrowFruit(fillTypeIndex)
     if FieldListHUD.windrowMap == nil then
@@ -9027,22 +9121,31 @@ function FieldListHUD.harvToString(rec)
     local hp = {}
     for y, t in pairs(rec.harv or {}) do
         for n, l in pairs(t) do
-            hp[#hp + 1] = string.format("%d:%s:%d", y, n, math.floor(l + 0.5))
+            local src = rec.harvSrc ~= nil and rec.harvSrc[y] ~= nil and rec.harvSrc[y][n] or nil
+            hp[#hp + 1] = string.format("%d:%s:%d", y, src ~= nil and (n .. "|" .. src) or n, math.floor(l + 0.5))
         end
     end
     table.sort(hp)
     return table.concat(hp, ";")
 end
 
+-- Liefert die Erntemengen und (zweiter Wert) die tatsächlich geerntete Frucht je Eintrag, z. B. SUMMERWHEAT für WHEAT
 function FieldListHUD.parseHarv(str)
-    local h = nil
+    local h, srcT = nil, nil
     for y, n, l in string.gmatch(str or "", "(%d+):([^:;]+):(%d+)") do
         h = h or {}
         y = tonumber(y)
         h[y] = h[y] or {}
+        local base, src = string.match(n, "^(.-)|(.+)$")
+        if base ~= nil then
+            n = base
+            srcT = srcT or {}
+            srcT[y] = srcT[y] or {}
+            srcT[y][n] = src
+        end
         h[y][n] = tonumber(l)
     end
-    return h
+    return h, srcT
 end
 
 -- Nur Ernten auf Feldern zählen, die einem Hof gehören (nicht Land ohne Besitzer, z. B. vor dem Kauf)
@@ -9089,6 +9192,11 @@ function FieldListHUD.addHarvestLiters(fruitIndex, liters, x, z, key)
         name = FieldListHUD.FRUIT_ALIAS[name] or name
     end
     rec.harv[year][name] = (rec.harv[year][name] or 0) + liters
+    if key == nil and ft ~= nil and ft.name ~= nil then
+        rec.harvSrc = rec.harvSrc or {}
+        rec.harvSrc[year] = rec.harvSrc[year] or {}
+        rec.harvSrc[year][name] = string.upper(ft.name)
+    end
     FieldListHUD.markActive(fn, name)
     dlog(string.format("gezählt Feld %s %s Jahr %s Summe %.0f", tostring(fn), name, tostring(year), rec.harv[year][name]))
 end
@@ -9249,7 +9357,7 @@ function FieldListHUD.deserializeRec(rec, str, keepHarv)
     for _, k in ipairs(FieldListHUD.SER_NUM) do
         rec[k] = kv[k] ~= nil and tonumber(kv[k]) or nil
     end
-    if not keepHarv then rec.harv = FieldListHUD.parseHarv(kv.harv) end
+    if not keepHarv then rec.harv, rec.harvSrc = FieldListHUD.parseHarv(kv.harv) end
     rec.hist = {}
     for name in string.gmatch(kv.hist or "", "[^,]+") do
         table.insert(rec.hist, name)
@@ -9559,7 +9667,14 @@ function FieldListHUD:getHudRows()
                     if it.kind == "sow" then hasS = true end
                 end
                 local both = hasH and hasS
-                table.insert(rows, { id = e.id, text = txt, harvest = best.harvest == true, prio = both and 0 or (best.prio or 99), both = both })
+                -- Feldname grün: Aussaat der Hauptfrucht oder Aussaat der Zwischenfrucht (nicht deren Grubbern)
+                local sowMode = hasS and "main" or nil
+                if sowMode == nil then
+                    for _, it in ipairs(items) do
+                        if it.kind == "cc" and it.prio == 7 then sowMode = "cc" end
+                    end
+                end
+                table.insert(rows, { id = e.id, text = txt, harvest = best.harvest == true, prio = both and 0 or (best.prio or 99), both = both, sow = sowMode })
             end
         end
     end)
@@ -9706,7 +9821,12 @@ function FieldListHUD:drawHud()
         if r.id == fid then
             self:drawRect(R.x + pad * 0.5, y - lineH + size * 0.2, innerW + pad, lineH, { 0.55, 0.75, 0.20, 0.22 })
         end
-        setTextColor(unpack(self.colorTitle))
+        -- Feldname grün, wenn in diesem Monat noch eine Aussaat ansteht
+        -- Hauptfrucht: kräftiges Grün, Zwischenfrucht: bisheriges (mattes) Grün
+        local nameCol = self.colorTitle
+        if r.sow == "main" then nameCol = { 0.15, 0.90, 0.15, 1.00 }
+        elseif r.sow == "cc" then nameCol = self.colorArea end
+        setTextColor(unpack(nameCol))
         local ftxt = string.format(T("tile_field"), r.id)
         fitText(R.x + pad, y, size, ftxt, innerW * 0.28)
         -- Traktorsymbol wie in den Kacheln: grün = arbeitet, grau = steht

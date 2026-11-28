@@ -130,6 +130,13 @@ Field Manager adds a page to the pause menu and an optional in-game HUD window.
 - **Options:** crop rotation harvest, assumed bonus for planned fields, HUD on/off, seasonal production on/off
 - **Multiplayer** supported; **languages:** German, English (more can be added with a single `l10n` file)
 
+## Änderungen 1.2.3.0
+- Neue Arbeit "Grubbern": abgeerntetes Stoppelfeld ohne Pflugpflicht, eigene Spalte hinter Düngen
+- Flachs: Schwad-Menge wird mit Faktor 6 zu 1 auf die Menge nach dem Aufnehmen umgerechnet (Schwad-Text, Seite 5, Planung); gespeichert bleibt der Rohwert
+- Seite 5: Bei zusammengefassten Zeilen (z. B. Weizen und Sommerweizen) steht die Frucht hinter dem Feldnamen
+- HUD: Feldname leuchtet grün, wenn in diesem Monat noch eine Aussaat ansteht (Hauptfrucht kräftig grün, Zwischenfrucht mattes Grün)
+- Die Feldliste wird in Häppchen aufgebaut (weniger FPS-Einbrüche)
+
 ## Änderungen 1.2.2.0
 - Schwad- und Steine-Messung laufen in kleinen Häppchen über viele Frames verteilt (keine Mikroruckler mehr)
 - Schwad-Prüfung: Hülsenfrucht-Stroh sowie Ackererbsen und Ackerbohnen werden erkannt

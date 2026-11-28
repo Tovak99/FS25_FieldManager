@@ -32,6 +32,9 @@
         <text name="fl_status_mustroll" text="Muss gewalzt werden"/>
         <text name="fl_status_growing" text="Wächst"/>
         <text name="fl_status_mustplow" text="Muss gepflügt werden"/>
+        <text name="fl_work_cultivate_short" text="Grubbern nötig"/>
+        <text name="fl_wk_col_cultivate" text="GRUBBERN"/>
+        <text name="fl_status_mustcultivate" text="Grubbern nötig"/>
         <text name="fl_status_unknown" text="Unbekannt"/>
         <text name="fl_work_plow_short" text="Pflügen nötig"/>
         <text name="fl_work_stones" text="Steine: "/>

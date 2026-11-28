@@ -32,6 +32,9 @@
         <text name="fl_status_mustroll" text="Must be rolled"/>
         <text name="fl_status_growing" text="Growing"/>
         <text name="fl_status_mustplow" text="Must be plowed"/>
+        <text name="fl_work_cultivate_short" text="Cultivating needed"/>
+        <text name="fl_wk_col_cultivate" text="CULTIVATE"/>
+        <text name="fl_status_mustcultivate" text="Cultivating needed"/>
         <text name="fl_status_unknown" text="Unknown"/>
         <text name="fl_work_plow_short" text="Plowing needed"/>
         <text name="fl_work_stones" text="Stones: "/>

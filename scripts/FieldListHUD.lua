@@ -1768,7 +1768,7 @@ function FieldListHUD:getWorkItemsAll(entry)
     -- Die Arbeit lässt sich wie die anderen in den nächsten Monat schieben (Art "cc").
     if FieldListHUD.isCatchCrop(string.upper(entry.fruitName or "")) and entry.growthState ~= nil
         and entry.maxGrowth ~= nil and entry.growthState >= 1 and entry.growthState == entry.maxGrowth then
-        table.insert(items, { prio = 5.5, kind = "cc", cell = T("work_cc_cult_cell"), text = T("work_cc_cult"), short = T("work_cc_cult") })
+        table.insert(items, { prio = 5.5, kind = "cultivate", text = T("work_cc_cult"), short = T("work_cc_cult") })
     end
     local rcSow = self.store ~= nil and self.store[entry.id] or nil
     local sowDue = self:needsSowing(entry) and self:canSowNow(rcSow.next) and not self:ccDefersMain(entry, rcSow)
@@ -4031,7 +4031,6 @@ FieldListHUD.WORK_COLS = {
     { kind = "spray",   key = "wk_col_spray",   f = 0.085 },
     { kind = "cultivate", key = "wk_col_cultivate", f = 0.095 },
     { kind = "weeds",   key = "wk_col_weeds",   f = 0.085 },
-    { kind = "cc",      key = "wk_col_cc",      green = true, f = 0.115 },
     { kind = "sow",     key = "wk_col_sow",     green = true, f = 0.115 },
     { kind = "roll",    key = "wk_col_roll",    f = 0.085 },
 }
@@ -4077,7 +4076,7 @@ function FieldListHUD:getNextMonthItems(entry)
         end
     end
     -- Geplante Zwischenfrucht
-    if rc ~= nil and rc.ccPlanned and not rc.ccPending and not have.cc then
+    if rc ~= nil and rc.ccPlanned and not rc.ccPending and not have.cc and not have.cultivate then
         local gs = entry.growthState
         local empty = entry.fruitTitle == nil
             or (gs ~= nil and not entry.harvestReady and not (gs >= 1 and (entry.maxGrowth == nil or gs <= entry.maxGrowth)))
@@ -4114,14 +4113,14 @@ function FieldListHUD:getNextMonthItems(entry)
         end
     end
     -- Zwischenfrucht erreicht im nächsten Monat die letzte Wachstumsstufe: Grubbern steht dann an
-    if not have.cc and entry.fruitIndex ~= nil and entry.growthState ~= nil and entry.maxGrowth ~= nil
+    if not have.cc and not have.cultivate and entry.fruitIndex ~= nil and entry.growthState ~= nil and entry.maxGrowth ~= nil
         and entry.growthState >= 1 and entry.growthState < entry.maxGrowth
         and FieldListHUD.isCatchCrop(string.upper(entry.fruitName or "")) then
         local ft = g_fruitTypeManager:getFruitTypeByIndex(entry.fruitIndex)
         local ses = ft ~= nil and self:parseSeason(ft) or nil
         local m0 = ses ~= nil and ses.map ~= nil and ses.map[cur] or nil
         if m0 ~= nil and m0[entry.growthState] == entry.maxGrowth then
-            items[#items + 1] = { prio = 5.5, kind = "cc", preview = true, cell = T("work_cc_cult_cell"), text = T("work_cc_cult") }
+            items[#items + 1] = { prio = 5.5, kind = "cultivate", preview = true, text = T("work_cc_cult") }
         end
     end
     return items
@@ -4169,7 +4168,12 @@ function FieldListHUD:buildWorkRows()
         local items = itemsFor(e)
         local byKind, minPrio, n = {}, 99, 0
         for _, it in ipairs(items) do
-            byKind[it.kind or "?"] = it
+            -- Aussaat der Zwischenfrucht steht in der Spalte Aussaat (die Hauptfrucht hat dort Vorrang)
+            local ck = it.kind or "?"
+            if ck == "cc" then ck = "sow" end
+            if not (ck == "sow" and it.kind == "cc" and byKind.sow ~= nil and byKind.sow.kind ~= "cc") then
+                byKind[ck] = it
+            end
             if nx or not it.postponed then
                 n = n + 1
                 if (it.prio or 99) < minPrio then minPrio = it.prio or 99 end
@@ -5158,12 +5162,7 @@ function FieldListHUD:getProductionDemand()
                 if passThrough then
                     perYear = nil
                 else
-                    if prod.cyclesPerMonth ~= nil then
-                        perYear = prod.cyclesPerMonth * 12
-                    elseif prod.cyclesPerHour ~= nil then
-                        local days = (mission.environment ~= nil and mission.environment.daysPerPeriod) or 1
-                        perYear = prod.cyclesPerHour * 24 * days * 12
-                    end
+                    perYear = FieldListHUD.prodCyclesPerYear(prod)
                 end
                 -- Silage/Häckselgut: Bedarf der aktiven Produktionen und Silage, die sie selbst herstellen (z. B. Fermenter)
                 if perYear ~= nil then
@@ -9012,19 +9011,40 @@ function FieldListHUD.onTip(vehicle, delta, fillTypeIndex, sx, sz, ex, ez, dropp
     end
 end
 
+-- Zyklen pro Jahr einer Produktion: aktueller Wert (bei saisonalen Produktionen von der Saison erhöht) mal 12
+function FieldListHUD.prodCyclesPerYear(prod)
+    local src = prod
+    local env = g_currentMission ~= nil and g_currentMission.environment or nil
+    local days = (env ~= nil and env.daysPerPeriod) or 1
+    local cpm = src.cyclesPerMonth
+    if cpm ~= nil then return cpm * 12 end
+    local cph = src.cyclesPerHour
+    if cph ~= nil then return cph * 24 * days * 12 end
+    return nil
+end
+
 -- Umrechnung Schwad im Feld -> Menge im Hänger/Lager beim Aufnehmen (gemessen: Flachs ca. 6 zu 1, Wert 0,163).
--- Gespeichert wird immer der Rohwert; umgerechnet wird nur bei der Anzeige. Andere Schwad-Waren: 1 (nicht gemessen).
+-- Gespeichert wird immer der Rohwert; umgerechnet wird nur bei der Anzeige. Stroh: 1,17. Andere Schwad-Waren: 1 (nicht gemessen).
 FieldListHUD.PICKUP_FACTOR_FLAX = 1 / 6
+FieldListHUD.PICKUP_FACTOR_HEMP = 1 / 6 -- Hanf: gemessen 15.784 l im Hänger bei 95.263 l Abnahme im Feld (0,166)
+FieldListHUD.PICKUP_FACTOR_STRAW = 1.17 -- Stroh: gemessen 85.000 l im Hänger bei 72.738 l Abnahme im Feld
+FieldListHUD.PICKUP_FACTOR_LEGUME_STRAW = 0.4 -- Hülsenfrucht-Stroh: gemessen ca. 0,41 (41.498 l im Hänger bei 101.881 l Rohabnahme)
 function FieldListHUD.pickupFactor(fillName)
     if fillName == nil then return 1 end
     local un = string.upper(tostring(fillName))
     if string.sub(un, 1, 3) == "WR_" then un = string.sub(un, 4) end
     if string.find(un, "FLAX", 1, true) ~= nil then return FieldListHUD.PICKUP_FACTOR_FLAX end
+    if string.find(un, "HEMP", 1, true) ~= nil then return FieldListHUD.PICKUP_FACTOR_HEMP end
+    -- Hülsenfrucht-Stroh (Ackererbsen, Ackerbohnen ...): eigener Wert
+    local legume = FieldListHUD.findLegumeStraw()
+    if legume ~= nil and un == string.upper(legume) then return FieldListHUD.PICKUP_FACTOR_LEGUME_STRAW end
+    if FieldListHUD.isStrawFillName(un) then return FieldListHUD.PICKUP_FACTOR_STRAW end
     local ok, title = pcall(function()
         local ft = g_fillTypeManager:getFillTypeByName(un)
         return ft ~= nil and ft.title or nil
     end)
     if ok and title ~= nil and string.find(string.lower(title), "flachs", 1, true) ~= nil then return FieldListHUD.PICKUP_FACTOR_FLAX end
+    if ok and title ~= nil and string.find(string.lower(title), "hanf", 1, true) ~= nil then return FieldListHUD.PICKUP_FACTOR_HEMP end
     return 1
 end
 

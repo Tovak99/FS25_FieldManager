@@ -130,6 +130,11 @@ Field Manager adds a page to the pause menu and an optional in-game HUD window.
 - **Options:** crop rotation harvest, assumed bonus for planned fields, HUD on/off, seasonal production on/off
 - **Multiplayer** supported; **languages:** German, English (more can be added with a single `l10n` file)
 
+## Änderungen 1.2.4.0
+- Schwad-Umrechnung auf die Menge im Hänger: Stroh 1,17, Hülsenfrucht-Stroh 0,4, Hanf 1/6 (zusätzlich zu Flachs 1/6); gilt im Schwad-Text und auf Seite 5, gespeichert bleibt der Rohwert
+- Arbeiten-Seite: Spalte "Zwischenfrucht" entfällt, die Aussaat der Zwischenfrucht steht in der Spalte "Aussaat"
+- Grubbern der Zwischenfrucht steht in der Spalte "Grubbern" (ohne Text)
+
 ## Änderungen 1.2.3.0
 - Neue Arbeit "Grubbern": abgeerntetes Stoppelfeld ohne Pflugpflicht, eigene Spalte hinter Düngen
 - Flachs: Schwad-Menge wird mit Faktor 6 zu 1 auf die Menge nach dem Aufnehmen umgerechnet (Schwad-Text, Seite 5, Planung); gespeichert bleibt der Rohwert
